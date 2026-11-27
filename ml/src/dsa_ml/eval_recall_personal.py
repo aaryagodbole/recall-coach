@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
+from fsrs.scheduler import DEFAULT_PARAMETERS
 from sklearn.linear_model import LogisticRegression
 
 from .eval_platforms import _logit, recalibrate
@@ -40,6 +42,8 @@ def one_user(user_id: int) -> pd.DataFrame:
     half = len(revlog) // 2
     parameters = tuned_parameters(revlog.iloc[:half])
     events = user_events(user_id)
+    # Below its minimum the optimizer returns the defaults unchanged: no tuning happened.
+    events["tuned"] = not np.allclose(parameters, DEFAULT_PARAMETERS)
     events["fsrs_tuned_r"] = user_events(user_id, parameters)["fsrs_r"].to_numpy()
     events["later"] = events["row"] >= half
     return events
@@ -48,6 +52,7 @@ def one_user(user_id: int) -> pd.DataFrame:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--users", type=int, default=30)
+    parser.add_argument("--workers", type=int, default=0, help="0: one per CPU but one")
     args = parser.parse_args()
     users = np.sort(
         pd.read_parquet(DATA / "recall_events.parquet", columns=["user"])["user"].unique()
@@ -55,9 +60,16 @@ def main() -> None:
     rng = np.random.default_rng(SEED)
     held_out = sorted(rng.choice(users, size=len(users) // 4, replace=False).tolist())
     scored, blend_users = held_out[: args.users], held_out[args.users : 2 * args.users]
-    with ProcessPoolExecutor(max_workers=6) as pool:
+    workers = args.workers or max(1, (os.cpu_count() or 2) - 1)
+    with ProcessPoolExecutor(max_workers=workers) as pool:
         frames = list(pool.map(one_user, scored + blend_users))
     events = pd.concat(frames, ignore_index=True)
+    untuned = sorted(set(events.loc[~events["tuned"], "user"]))
+    if untuned:
+        print(f"{len(untuned)} users left out: too few reviews for FSRS to tune", flush=True)
+        events = events[events["tuned"]]
+        scored = [u for u in scored if u not in untuned]
+        blend_users = [u for u in blend_users if u not in untuned]
     model = lgb.Booster(model_file=str(ARTIFACTS / "recall_small.txt"))
     events["model"] = model.predict(events[DEPLOYABLE])
 
@@ -97,7 +109,9 @@ def main() -> None:
             for _, g in later.groupby("user")
             if g["y"].nunique() == 2
         ]
-        results[name]["mean AUC per user"] = round(float(np.mean(per_user)), 4)
+        results[name]["mean AUC per user"] = (
+            round(float(np.mean(per_user)), 4) if per_user else None
+        )
     ARTIFACTS.mkdir(exist_ok=True)
     (ARTIFACTS / "recall_personal.json").write_text(json.dumps(results, indent=2))
     print(f"{len(scored)} scored users, {len(later)} later reviews")

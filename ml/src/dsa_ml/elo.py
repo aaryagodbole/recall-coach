@@ -47,19 +47,23 @@ def run(
     problem_topics: list[list[int]],
     y: np.ndarray,
     rating: np.ndarray,
-    settings: Settings = Settings(),
+    rating_center: float,
+    settings: Settings | None = None,
     user_rating: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Replay attempts in time order and predict each before seeing its outcome.
 
     users, problems: integer codes per attempt. problem_topics: each problem code's
     common topic ids. rating: each problem code's published rating, NaN if none.
-    user_rating: per attempt, the user's published rating at that moment, NaN if none."""
+    user_rating: per attempt, the user's published rating at that moment, NaN if none.
+    rating_center: the published rating that maps to difficulty 0. It comes from the
+    judge's whole catalog, not from the problems in this replay, so appending later
+    attempts never changes an earlier prediction."""
 
-    s = settings
+    s = settings or Settings()
     n_users = users.max() + 1
     known = ~np.isnan(rating)
-    center = np.nanmedian(rating) if known.any() else 0.0
+    center = rating_center
     difficulty = np.where(known, s.prior_scale * ELO_TO_LOGIT * (rating - center), 0.0)
     seen_problem = np.where(known, s.prior_attempts, 0.0)
     skill = np.zeros(n_users)

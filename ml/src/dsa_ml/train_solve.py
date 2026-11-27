@@ -11,6 +11,7 @@ is a fair stand-in for predicting tomorrow's attempts.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import lightgbm as lgb
@@ -64,9 +65,15 @@ def split(feats: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def scores(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
+    """AUC, log-loss and ECE. AUC is NaN for a single-class cohort; all are NaN when
+    there is nothing to score."""
+
+    if len(y) == 0:
+        return {"auc": math.nan, "log_loss": math.nan, "ece": math.nan}
+    auc = roc_auc_score(y, p) if len(np.unique(y)) == 2 else math.nan
     return {
-        "auc": round(float(roc_auc_score(y, p)), 4),
-        "log_loss": round(float(log_loss(y, np.clip(p, 1e-6, 1 - 1e-6))), 4),
+        "auc": round(float(auc), 4),
+        "log_loss": round(float(log_loss(y, np.clip(p, 1e-6, 1 - 1e-6), labels=[0, 1])), 4),
         "ece": round(ece(y, p), 4),
     }
 

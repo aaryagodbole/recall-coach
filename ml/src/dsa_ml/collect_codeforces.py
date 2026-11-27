@@ -54,9 +54,12 @@ class Client:
             except (httpx.HTTPError, ValueError):
                 time.sleep(5 * (attempt + 1))
                 continue
-            if body.get("status") == "OK":
+            if not isinstance(body, dict):
+                time.sleep(5 * (attempt + 1))
+                continue
+            if body.get("status") == "OK" and "result" in body:
                 return body["result"]
-            comment = body.get("comment", "")
+            comment = str(body.get("comment", ""))
             if "not found" in comment:
                 raise LookupError(comment)
             # "Call limit exceeded" and temporary failures: back off and retry.
@@ -74,18 +77,44 @@ def sample_users(users: list[dict], per_band: int, seed: int) -> list[str]:
     return chosen
 
 
-def keep(submission: dict) -> dict | None:
-    """The fields the model needs; practice and virtual attempts count, others don't."""
+# Verdicts that say nothing about whether the user can solve the problem: still judging,
+# a compile failure (CodeNet's loader drops these too), or a submission the judge ignored.
+NOT_AN_ATTEMPT = {None, "TESTING", "COMPILATION_ERROR", "SKIPPED"}
 
-    problem = submission.get("problem", {})
-    if "contestId" not in problem or submission.get("verdict") in (None, "TESTING"):
+
+def keep(submission: dict) -> dict | None:
+    """The fields the model needs, or None for a submission that is not a real attempt.
+    Every participant type counts: contest, virtual and practice submissions all show
+    whether the user could solve the problem."""
+
+    problem = submission.get("problem")
+    if not isinstance(problem, dict) or submission.get("verdict") in NOT_AN_ATTEMPT:
+        return None
+    contest, index = problem.get("contestId"), problem.get("index")
+    at = submission.get("creationTimeSeconds")
+    if not isinstance(contest, int) or not isinstance(index, str) or not index:
+        return None
+    if not isinstance(at, int) or isinstance(at, bool):
         return None
     return {
-        "problem": f"{problem['contestId']}{problem['index']}",
+        "problem": f"{contest}{index}",
         "accepted": submission["verdict"] == "OK",
-        "at": submission["creationTimeSeconds"],
-        "kind": submission.get("author", {}).get("participantType"),
+        "at": at,
+        "kind": (submission.get("author") or {}).get("participantType"),
     }
+
+
+def write_atomic(path: Path, data: object, *, compress: bool = False) -> None:
+    """Write JSON to a temporary file and rename it into place, so an interrupted run
+    never leaves a half-written file that a resumed run would skip."""
+
+    tmp = path.with_name(path.name + ".tmp")
+    if compress:
+        with gzip.open(tmp, "wt") as f:
+            json.dump(data, f)
+    else:
+        tmp.write_text(json.dumps(data))
+    tmp.replace(path)
 
 
 def main() -> None:
@@ -100,7 +129,9 @@ def main() -> None:
     problems_file = DATA / "problems.json"
     if not problems_file.exists():
         result = client.call("problemset.problems")
-        problems_file.write_text(json.dumps(result["problems"]))  # type: ignore[index]
+        if not isinstance(result, dict) or not isinstance(result.get("problems"), list):
+            raise TypeError("problemset.problems returned an unexpected shape")
+        write_atomic(problems_file, result["problems"])
 
     sample_file = DATA / "sample.json"
     if sample_file.exists():
@@ -108,7 +139,7 @@ def main() -> None:
     else:
         rated = client.call("user.ratedList", activeOnly="false", includeRetired="false")
         handles = sample_users(rated, args.users // len(BANDS), args.seed)  # type: ignore[arg-type]
-        sample_file.write_text(json.dumps(handles))
+        write_atomic(sample_file, handles)
     print(f"{len(handles)} users sampled", flush=True)
 
     for i, handle in enumerate(handles, 1):
@@ -119,9 +150,10 @@ def main() -> None:
             rows = client.call("user.status", handle=handle)
         except LookupError:
             rows = []
-        kept = [k for s in rows if (k := keep(s)) is not None]  # type: ignore[union-attr]
-        with gzip.open(out, "wt") as f:
-            json.dump(kept, f)
+        if not isinstance(rows, list):
+            raise TypeError(f"user.status for {handle} returned an unexpected shape")
+        kept = [k for s in rows if isinstance(s, dict) and (k := keep(s)) is not None]
+        write_atomic(out, kept, compress=True)
         if i % 50 == 0:
             print(f"{i}/{len(handles)} users", flush=True)
     print("done", flush=True)

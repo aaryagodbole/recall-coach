@@ -50,8 +50,22 @@ def recalibrate(z: np.ndarray, y: np.ndarray) -> tuple[float, float]:
         a, b = np.array([a, b]) - np.linalg.solve(h, g)
         # A correction may sharpen or soften the model, never invert it: a few early
         # attempts, made while the model is still cold, can point the wrong way.
-        a = float(np.clip(a, MIN_SLOPE, MAX_SLOPE))
+        if not MIN_SLOPE <= a <= MAX_SLOPE:
+            a = float(np.clip(a, MIN_SLOPE, MAX_SLOPE))
+            b = _offset_for(a, z, y, b)
     return float(a), float(b)
+
+
+def _offset_for(a: float, z: np.ndarray, y: np.ndarray, b: float) -> float:
+    """The penalized log-loss minimizer for the offset with the slope held at a."""
+
+    for _ in range(50):
+        p = 1 / (1 + np.exp(-(a * z + b)))
+        step = (np.sum(p - y) + SHRINK * b) / (np.sum(p * (1 - p)) + SHRINK)
+        b -= step
+        if abs(step) < 1e-10:
+            break
+    return float(b)
 
 
 def main() -> None:

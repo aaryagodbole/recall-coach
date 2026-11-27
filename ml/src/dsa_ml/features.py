@@ -11,6 +11,7 @@ skill per user and a difficulty per problem, updated after every attempt.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -35,9 +36,13 @@ def published_difficulty() -> dict[str, dict[str, float]]:
 
     raw = DATA / "raw"
     out: dict[str, pd.Series] = {}
-    cf = json.loads((raw / "codeforces" / "problems.json").read_text())
     out["codeforces"] = pd.Series(
-        {f"{p['contestId']}{p['index']}": p["rating"] for p in cf if "rating" in p}
+        {
+            f"{p['contestId']}{p['index']}": float(p["rating"])
+            for p in _codeforces_problems()
+            if _finite(p.get("rating"))
+        },
+        dtype=float,
     )
     atcoder = raw / "atcoder"
     models = json.loads((atcoder / "problem-models.json").read_text())
@@ -48,7 +53,7 @@ def published_difficulty() -> dict[str, dict[str, float]]:
     for p in json.loads((atcoder / "problems.json").read_text()):
         title = re.sub(r"^[A-Za-z0-9]+\.\s*", "", p["title"]).strip()
         difficulty = models.get(p["id"], {}).get("difficulty")
-        if difficulty is not None:
+        if _finite(difficulty):
             by_name[(contests.get(p["contest_id"], ""), title)] = difficulty
     # CodeNet names AtCoder problems "<contest title> - <problem title>".
     codenet = pd.read_csv(raw / "codenet" / "Project_CodeNet" / "metadata" / "problem_list.csv")
@@ -63,9 +68,33 @@ def published_difficulty() -> dict[str, dict[str, float]]:
     return {source: series.to_dict() for source, series in out.items()}
 
 
+def _finite(value: object) -> bool:
+    """A usable published difficulty: a finite number (JSON has no other kind we want)."""
+
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _codeforces_problems() -> list[dict]:
+    """Codeforces' problem list, or none when collect_codeforces has not been run: the
+    attempts stage skips Codeforces then too."""
+
+    path = DATA / "raw" / "codeforces" / "problems.json"
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def rating_center(published: dict[str, dict[str, float]], source: str) -> float:
+    """Median published rating over the judge's whole catalog: Elo's difficulty 0. Fixed
+    per judge, so it does not depend on which problems a replay contains."""
+
+    ratings = list(published.get(source, {}).values())
+    return float(np.median(ratings)) if ratings else 0.0
+
+
 def codeforces_topics() -> dict[str, list[int]]:
-    cf = json.loads((DATA / "raw" / "codeforces" / "problems.json").read_text())
-    return {f"{p['contestId']}{p['index']}": topic_ids("codeforces", p.get("tags", [])) for p in cf}
+    return {
+        f"{p['contestId']}{p['index']}": topic_ids("codeforces", p.get("tags", []))
+        for p in _codeforces_problems()
+    }
 
 
 def _history(df: pd.DataFrame, key: str, prefix: str, base: float) -> pd.DataFrame:
@@ -101,8 +130,9 @@ def build(attempts: pd.DataFrame) -> pd.DataFrame:
         topics = [topics_of.get(source, {}).get(p, []) for p in names]
         no_topics = [[] for _ in names]
 
-        plain = elo.run(users, problems, no_topics, y, rating)
-        topical = elo.run(users, problems, topics, y, rating)
+        center = rating_center(published, source)
+        plain = elo.run(users, problems, no_topics, y, rating, center)
+        topical = elo.run(users, problems, topics, y, rating, center)
         feats = pd.concat(
             [
                 df[["source", "user", "problem", "at", "y"]],

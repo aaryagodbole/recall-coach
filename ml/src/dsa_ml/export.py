@@ -84,6 +84,7 @@ def main() -> None:
     tuning = json.loads((ARTIFACTS / "elo_tuning.json").read_text())
     solve = {
         "settings": tuning["shipped settings"],
+        "rating_centers": tuning["rating centers"],
         "elo_to_logit": elo.ELO_TO_LOGIT,
         "topics": {
             t: {j: list(tags) for j, tags in judges.items()} for t, judges in TOPICS.items()

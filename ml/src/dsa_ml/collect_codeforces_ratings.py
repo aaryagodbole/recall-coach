@@ -7,10 +7,13 @@ collect_codeforces; resumable.
 
 from __future__ import annotations
 
-import gzip
 import json
 
-from .collect_codeforces import DATA, Client
+from .collect_codeforces import DATA, Client, write_atomic
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def main() -> None:
@@ -26,12 +29,16 @@ def main() -> None:
             changes = client.call("user.rating", handle=handle)
         except LookupError:
             changes = []
+        if not isinstance(changes, list):
+            raise TypeError(f"user.rating for {handle} returned an unexpected shape")
         kept = [
             {"at": c["ratingUpdateTimeSeconds"], "rating": c["newRating"]}
-            for c in changes  # type: ignore[union-attr]
+            for c in changes
+            if isinstance(c, dict)
+            and _whole(c.get("ratingUpdateTimeSeconds"))
+            and _whole(c.get("newRating"))
         ]
-        with gzip.open(out, "wt") as f:
-            json.dump(kept, f)
+        write_atomic(out, kept, compress=True)
         if i % 100 == 0:
             print(f"{i}/{len(handles)} users", flush=True)
     print("done", flush=True)

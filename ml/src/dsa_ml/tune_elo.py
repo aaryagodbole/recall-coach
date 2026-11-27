@@ -21,7 +21,7 @@ import pandas as pd
 
 from . import elo
 from .eval_platforms import CALIBRATION_SHARE, _logit, recalibrate
-from .features import codeforces_topics, published_difficulty
+from .features import codeforces_topics, published_difficulty, rating_center
 from .train_solve import scores
 
 DATA = Path(__file__).resolve().parents[2] / "data"
@@ -70,6 +70,7 @@ def judges() -> dict[str, dict]:
             "rating": np.array(
                 [published.get(source, {}).get(p, np.nan) for p in names], dtype=float
             ),
+            "center": rating_center(published, source),
             "user_rating": user_ratings(df) if source == "codeforces" else None,
         }
     return out
@@ -88,7 +89,14 @@ def main() -> None:
         preds, loss = {}, {}
         for name, d in data.items():
             p = elo.run(
-                d["users"], d["problems"], d["topics"], d["y"], d["rating"], s, d["user_rating"]
+                d["users"],
+                d["problems"],
+                d["topics"],
+                d["y"],
+                d["rating"],
+                d["center"],
+                s,
+                d["user_rating"],
             )["p"]
             preds[name] = p
             loss[name] = scores(d["y"], p)["log_loss"]
@@ -120,7 +128,8 @@ def main() -> None:
         y = d["y"]
         cut = int(len(y) * (1 - OWN_PAST_TEST_SHARE))
         best = min(
-            range(len(settings)), key=lambda i: scores(y[:cut], predictions[i][name][:cut])["log_loss"]
+            range(len(settings)),
+            key=lambda i: scores(y[:cut], predictions[i][name][:cut])["log_loss"],
         )
         results[f"{name}, own past"] = {
             "settings": {k: v for k, v in asdict(settings[best]).items() if k in GRID},
@@ -128,8 +137,11 @@ def main() -> None:
         }
         print(f"{name}, own past", json.dumps(results[f"{name}, own past"]), flush=True)
 
+    # The shipped settings are chosen on every judge, so their own scores are not an
+    # out-of-sample estimate; the held-out results above measure the tuning procedure.
     shipped = min(range(len(settings)), key=lambda i: np.mean(list(losses[i].values())))
     results["shipped settings"] = asdict(settings[shipped])
+    results["rating centers"] = {name: d["center"] for name, d in data.items()}
     ARTIFACTS.mkdir(exist_ok=True)
     (ARTIFACTS / "elo_tuning.json").write_text(json.dumps(results, indent=2))
     print("shipped:", results["shipped settings"])

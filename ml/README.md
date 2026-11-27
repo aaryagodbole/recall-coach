@@ -54,7 +54,8 @@ users.
   submissions with verdicts. AIZU is cut at the end of 2017: from 2018 CodeNet stops
   recording its failed submissions (acceptance jumps from 42-46% a year to 85-100%).
 - Codeforces: a rating-stratified sample of users' full submission histories from the
-  public API, plus problem ratings and tags.
+  public API, plus problem ratings and tags. Contest, virtual and practice submissions all
+  count; compilation errors and skipped submissions do not, matching CodeNet.
 - Codeforces users' rating histories (`user.rating`), for the user-rating term.
 - [AtCoder Problems](https://kenkoooo.com/atcoder/) difficulty estimates, matched to
   CodeNet problems by contest and title (1,116 of 1,519).
@@ -105,7 +106,9 @@ only Codeforces publishes users' ratings over time.
 On Codeforces, adding the user's rating at the time of the attempt (weight 0.1 on the
 Elo scale) lowers log-loss from 0.597 to 0.593 with every other setting fixed. Shipped
 settings: user step 0.4, topic step 0.1, published difficulty at 20% of the raw scale,
-user rating weight 0.1.
+user rating weight 0.1. They are chosen on every judge, so they have no held-out score of
+their own: the tables above measure the tuning procedure, which is what predicts how the
+shipped values do on a new judge.
 
 **Accuracy, for reference.** Thresholded at 50%, the model is right 65% of the time on
 Codeforces (always guessing the common outcome: 57%) and 77% on AtCoder (68%). First-try
@@ -134,7 +137,10 @@ uv run python -m dsa_ml.collect_codeforces_ratings        # ~70 min
 uv run python -m dsa_ml.attempts
 uv run python -m dsa_ml.features
 uv run python -m dsa_ml.tune_elo          # solve model, leave-one-judge-out
+uv run python -m dsa_ml.eval_platforms    # problem-only and LightGBM baselines
 uv run python -m dsa_ml.recall_features --users 400
-uv run python -m dsa_ml.train_recall      # recall model, held-out users
+uv run python -m dsa_ml.train_recall      # recall model, held-out users; writes the shipped small model
 uv run python -m dsa_ml.eval_recall_fsrs  # against FSRS tuned per user
+uv run python -m dsa_ml.eval_recall_personal  # per-user correction
+uv run python -m dsa_ml.export            # write the models into src/recall_coach/trained
 ```

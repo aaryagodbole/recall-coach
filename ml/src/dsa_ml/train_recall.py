@@ -49,6 +49,8 @@ PARAMS = {
     "seed": SEED,
     "verbose": -1,
 }
+SMALL_PARAMS = {**PARAMS, "num_leaves": 31, "learning_rate": 1 / 9}
+SMALL_ROUNDS = 120
 
 
 def main() -> None:
@@ -68,6 +70,9 @@ def main() -> None:
     history = lgb.train(PARAMS, lgb.Dataset(sample[HISTORY], sample["y"]), 400)
     hybrid = lgb.train(PARAMS, lgb.Dataset(sample[HISTORY + FSRS], sample["y"]), 400)
     deployable = lgb.train(PARAMS, lgb.Dataset(sample[DEPLOYABLE], sample["y"]), 400)
+    # What recall-coach ships: the deployable features in fewer, smaller trees, so the
+    # exported model stays small enough to read in plain Python.
+    small = lgb.train(SMALL_PARAMS, lgb.Dataset(sample[DEPLOYABLE], sample["y"]), SMALL_ROUNDS)
 
     y = test["y"].to_numpy()
     predictions = {
@@ -75,6 +80,7 @@ def main() -> None:
         "LightGBM on review history": history.predict(test[HISTORY]),
         "LightGBM on history + FSRS state (hybrid)": hybrid.predict(test[HISTORY + FSRS]),
         "hybrid without answer time (what dsa-coach records)": deployable.predict(test[DEPLOYABLE]),
+        "shipped: small model without answer time": small.predict(test[DEPLOYABLE]),
     }
     results = {name: scores(y, p) for name, p in predictions.items()}
     # Where the models disagree most: cards seen only once or twice before.
@@ -86,6 +92,7 @@ def main() -> None:
     (ARTIFACTS / "recall_results.json").write_text(json.dumps(results, indent=2))
     hybrid.save_model(str(ARTIFACTS / "recall_lightgbm.txt"))
     deployable.save_model(str(ARTIFACTS / "recall_lightgbm_deployable.txt"))
+    small.save_model(str(ARTIFACTS / "recall_small.txt"))
     importance = dict(
         zip(
             HISTORY + FSRS,

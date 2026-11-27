@@ -28,8 +28,21 @@ MAX_REVIEWS_PER_USER = 60_000
 PRIOR = 10.0
 
 
+REQUIRED = ("card_id", "day_offset", "rating", "duration")
+
+
 def load_revlog(user_id: int) -> pd.DataFrame:
+    """One user's reviews, capped, with rows the replay cannot read dropped: missing
+    values, or a rating that is not a whole number from 1 (again) to 4 (easy)."""
+
     df = pd.read_parquet(REVLOGS / f"user_id={user_id}" / "data.parquet")
+    missing = [c for c in REQUIRED if c not in df.columns]
+    if missing:
+        raise ValueError(f"user {user_id}: revlog lacks {missing}")
+    rating = pd.to_numeric(df["rating"], errors="coerce")
+    valid = df[list(REQUIRED)].notna().all(axis=1) & rating.isin([1, 2, 3, 4])
+    valid &= pd.to_numeric(df["day_offset"], errors="coerce").ge(0)
+    df = df[valid]
     return df.head(MAX_REVIEWS_PER_USER).reset_index(drop=True)
 
 
