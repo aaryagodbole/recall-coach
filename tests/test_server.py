@@ -909,6 +909,28 @@ async def test_import_solved_skips_a_problem_reviewed_while_it_ran(
     assert [rating for rating, _ in j1.reviews] == [fsrs.Rating.Easy]
 
 
+async def test_import_solved_counts_a_problem_reviewed_while_it_ran_as_tracked(
+    judge_store: ReviewStore, clock: Clock
+) -> None:
+    adapter = JudgeAdapter()
+    server = create_server({"judge": adapter}, judge_store, now=clock, fuzz=False)
+    original = adapter.problem
+    reviewed = False
+
+    async def problem(problem_id: str) -> Problem:
+        # With limit=1 only j2 is chosen; the user reviews j0 meanwhile.
+        nonlocal reviewed
+        if not reviewed:
+            reviewed = True
+            await call(server, "log_review", platform="judge", problem_id="j0", rating="good")
+        return await original(problem_id)
+
+    adapter.problem = problem  # type: ignore[method-assign]
+    result = await call(server, "import_solved", platform="judge", handle="ann", limit=1)
+
+    assert (result["imported"], result["already_tracked"], result["remaining"]) == (1, 1, 1)
+
+
 async def test_rename_mistake_kind_fixes_a_label_and_merges_into_an_existing_one(
     server: MCPServer,
 ) -> None:

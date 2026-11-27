@@ -95,10 +95,11 @@ _UNLINK_ACCOUNT = ToolAnnotations(
 _RELABEL = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
 )
-# Importing reads the platform and adds cards, but never touches one already tracked, so a
-# second call adds nothing new.
+# Importing reads the platform and adds cards, but never touches one already tracked. It
+# imports at most `limit` per call, so a repeated call can add the problems left over:
+# not idempotent.
 _IMPORT = ToolAnnotations(
-    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
 )
 # Problem pages read at once while importing, to fill in tags the profile leaves out.
 IMPORT_CONCURRENCY = 4
@@ -356,7 +357,7 @@ def create_server(
             key=lambda s: s.submitted_at,
             reverse=True,
         )
-        chosen, remaining = new[:limit], len(new) - min(len(new), limit)
+        chosen = new[:limit]
 
         gate = asyncio.Semaphore(IMPORT_CONCURRENCY)
 
@@ -399,12 +400,15 @@ def create_server(
                 )
                 imported += 1
             due = await asyncio.to_thread(store.due, now())
+        # Counted from the tracking read under the lock, so a problem reviewed while the
+        # tags loaded counts as already tracked, not as remaining.
+        already_tracked = sum(pid in tracked for pid in first_accepted)
         return ImportResult(
             platform=platform,
             handle=profile.handle,
             imported=imported,
-            already_tracked=len(first_accepted) - len(new) + len(chosen) - imported,
-            remaining=remaining,
+            already_tracked=already_tracked,
+            remaining=len(first_accepted) - already_tracked - imported,
             due_now=len(due),
             limitations=profile.limitations,
         )
