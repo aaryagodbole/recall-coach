@@ -104,6 +104,8 @@ async def test_exposes_the_coaching_tools(server: MCPServer) -> None:
         "get_profile",
         "link_account",
         "unlink_account",
+        "import_solved",
+        "rename_mistake_kind",
         "search_problems",
         "log_review",
         "review_evidence",
@@ -127,9 +129,9 @@ async def test_every_tool_declares_all_four_behavior_hints(server: MCPServer) ->
         assert hints is not None, tool.name
         for hint in ("read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint"):
             assert isinstance(getattr(hints, hint), bool), (tool.name, hint)
-        # Only the account tools overwrite or delete data, and just the saved username;
-        # reads are also safe to repeat.
-        if tool.name in {"link_account", "unlink_account"}:
+        # Only the account tools and relabelling overwrite data: the saved username, or
+        # a mistake's label. Reads are also safe to repeat.
+        if tool.name in {"link_account", "unlink_account", "rename_mistake_kind"}:
             assert hints.destructive_hint is True, tool.name
             assert hints.idempotent_hint is True, tool.name
         else:
@@ -754,3 +756,226 @@ async def test_dashboard_has_a_skill_map_and_mistake_checklists(server: MCPServe
     (checklist,) = dashboard["checklists"]
     assert checklist["tag"] == "graph"
     assert [(i["kind"], i["note"]) for i in checklist["items"]] == [("k", "watch it")]
+
+
+class JudgeAdapter(FakeAdapter):
+    """A judge that lists rejected submissions, as Codeforces does, and whose profile
+    leaves some problems' tags out, as LeetCode's does."""
+
+    name = "judge"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.problems = [
+            Problem(platform="judge", problem_id=f"j{i}", title=f"j{i}", url=f"https://j/{i}")
+            for i in range(4)
+        ]
+        self.tagged = {"j0": ["dp"], "j1": ["graph"]}
+
+    async def profile(self, handle: str) -> Profile:
+        if handle == "ghost":
+            raise UserNotFoundError("judge user 'ghost' not found")
+
+        def sub(i: int, day: int, accepted: bool) -> Submission:
+            return Submission(
+                problem=self.problems[i],
+                accepted=accepted,
+                submitted_at=datetime(2025, 12, day, tzinfo=UTC),
+            )
+
+        return Profile(
+            platform=self.name,
+            handle=handle.upper(),
+            submissions=[
+                sub(0, 1, True),  # first try
+                sub(1, 2, False),
+                sub(1, 3, True),  # after one rejection
+                sub(1, 4, True),  # solved again: only the first accept counts
+                sub(2, 5, True),  # its page fails to load
+                sub(3, 6, False),  # never solved
+            ],
+            rejections_public=True,
+            limitations=["partial"],
+        )
+
+    async def problem(self, problem_id: str) -> Problem:
+        if problem_id == "j2":
+            raise ProblemNotFoundError("gone")
+        base = next(p for p in self.problems if p.problem_id == problem_id)
+        return base.model_copy(update={"tags": self.tagged.get(problem_id, [])})
+
+
+@pytest.fixture
+def judge_store(tmp_path: Path) -> ReviewStore:
+    return ReviewStore(tmp_path / "judge.db")
+
+
+@pytest.fixture
+def judge(judge_store: ReviewStore, clock: Clock) -> MCPServer:
+    return create_server(
+        {"judge": JudgeAdapter(), "fake": FakeAdapter()}, judge_store, now=clock, fuzz=False
+    )
+
+
+async def test_import_solved_counts_each_first_accept_as_a_review(
+    judge: MCPServer, judge_store: ReviewStore
+) -> None:
+    result = await call(judge, "import_solved", platform="judge", handle="ann")
+
+    assert result == {
+        "platform": "judge",
+        "handle": "ANN",
+        "imported": 3,
+        "already_tracked": 0,
+        "remaining": 0,
+        "due_now": 3,
+        "limitations": ["partial"],
+    }
+    history = {h.problem_id: h for h in judge_store.histories()}
+    assert sorted(history) == ["j0", "j1", "j2"]
+    assert history["j0"].reviews == [(fsrs.Rating.Good, datetime(2025, 12, 1, tzinfo=UTC))]
+    assert history["j1"].reviews == [(fsrs.Rating.Hard, datetime(2025, 12, 3, tzinfo=UTC))]
+    # Tags come from the problem page; a page that fails still leaves the problem tracked.
+    assert (history["j0"].tags, history["j1"].tags, history["j2"].tags) == (
+        ["dp"],
+        ["graph"],
+        [],
+    )
+
+
+async def test_import_solved_again_leaves_tracked_problems_alone(
+    judge: MCPServer, judge_store: ReviewStore
+) -> None:
+    await call(judge, "log_review", platform="judge", problem_id="j0", rating="easy")
+
+    first = await call(judge, "import_solved", platform="judge", handle="ann")
+    second = await call(judge, "import_solved", platform="judge", handle="ann")
+
+    assert (first["imported"], first["already_tracked"]) == (2, 1)
+    assert (second["imported"], second["already_tracked"]) == (0, 3)
+    j0 = next(h for h in judge_store.histories() if h.problem_id == "j0")
+    assert [rating for rating, _ in j0.reviews] == [fsrs.Rating.Easy]
+
+
+async def test_import_solved_takes_the_most_recent_first(
+    judge: MCPServer, judge_store: ReviewStore
+) -> None:
+    result = await call(judge, "import_solved", platform="judge", handle="ann", limit=2)
+
+    assert (result["imported"], result["remaining"]) == (2, 1)
+    assert sorted(h.problem_id for h in judge_store.histories()) == ["j1", "j2"]
+
+
+async def test_import_solved_rates_good_where_rejections_are_hidden(
+    judge: MCPServer, judge_store: ReviewStore
+) -> None:
+    await call(judge, "link_account", platform="fake", handle="alice")
+
+    result = await call(judge, "import_solved", platform="fake")
+
+    assert (result["handle"], result["imported"]) == ("alice", 2)
+    ratings = {h.problem_id: h.reviews[0][0] for h in judge_store.histories()}
+    assert ratings == {"p0": fsrs.Rating.Good, "p1": fsrs.Rating.Good}
+
+
+async def test_import_solved_needs_a_known_handle(judge: MCPServer) -> None:
+    with pytest.raises(ToolError, match="none linked"):
+        await judge.call_tool("import_solved", {"platform": "judge"})
+    with pytest.raises(ToolError, match="not found"):
+        await judge.call_tool("import_solved", {"platform": "judge", "handle": "ghost"})
+
+
+async def test_import_solved_skips_a_problem_reviewed_while_it_ran(
+    judge_store: ReviewStore, clock: Clock
+) -> None:
+    adapter = JudgeAdapter()
+    server = create_server({"judge": adapter}, judge_store, now=clock, fuzz=False)
+    original = adapter.problem
+    reviewed = False
+
+    async def problem(problem_id: str) -> Problem:
+        # The user logs a review of j1 while the import is still loading tags.
+        nonlocal reviewed
+        if not reviewed:
+            reviewed = True
+            await call(server, "log_review", platform="judge", problem_id="j1", rating="easy")
+        return await original(problem_id)
+
+    adapter.problem = problem  # type: ignore[method-assign]
+    result = await call(server, "import_solved", platform="judge", handle="ann")
+
+    assert (result["imported"], result["already_tracked"]) == (2, 1)
+    j1 = next(h for h in judge_store.histories() if h.problem_id == "j1")
+    assert [rating for rating, _ in j1.reviews] == [fsrs.Rating.Easy]
+
+
+async def test_import_solved_counts_a_problem_reviewed_while_it_ran_as_tracked(
+    judge_store: ReviewStore, clock: Clock
+) -> None:
+    adapter = JudgeAdapter()
+    server = create_server({"judge": adapter}, judge_store, now=clock, fuzz=False)
+    original = adapter.problem
+    reviewed = False
+
+    async def problem(problem_id: str) -> Problem:
+        # With limit=1 only j2 is chosen; the user reviews j0 meanwhile.
+        nonlocal reviewed
+        if not reviewed:
+            reviewed = True
+            await call(server, "log_review", platform="judge", problem_id="j0", rating="good")
+        return await original(problem_id)
+
+    adapter.problem = problem  # type: ignore[method-assign]
+    result = await call(server, "import_solved", platform="judge", handle="ann", limit=1)
+
+    assert (result["imported"], result["already_tracked"], result["remaining"]) == (1, 1, 1)
+
+
+async def test_rename_mistake_kind_fixes_a_label_and_merges_into_an_existing_one(
+    server: MCPServer,
+) -> None:
+    for problem_id, kind in (("p0", "of by one"), ("p1", "of by one"), ("p2", "off by one")):
+        await call(
+            server,
+            "log_review",
+            platform="fake",
+            problem_id=problem_id,
+            rating="hard",
+            mistakes=[{"kind": kind, "note": "n"}],
+        )
+
+    message = await call(server, "rename_mistake_kind", old="of by one", new="off by one")
+    again = await call(server, "rename_mistake_kind", old="off by one", new="off by one")
+
+    assert message["result"] == (
+        "Relabelled 2 mistakes from 'of by one' to 'off by one' and merged them with the "
+        "ones already there."
+    )
+    assert again["result"] == "'off by one' is already the label."
+    kinds = (await call(server, "mistake_kinds"))["result"]
+    assert [(k["kind"], k["count"]) for k in kinds] == [("off by one", 3)]
+
+
+async def test_rename_mistake_kind_rejects_an_unknown_label(server: MCPServer) -> None:
+    await call(server, "log_review", **REVIEW, mistakes=[{"kind": "k", "note": "n"}])
+
+    with pytest.raises(ToolError, match=r"No mistake is labelled 'x'. Labels: \['k'\]"):
+        await server.call_tool("rename_mistake_kind", {"old": "x", "new": "y"})
+
+
+@pytest.mark.parametrize(
+    ("prompt", "arguments", "expected"),
+    [
+        ("hack_my_code", {"problem": "Two Sum"}, "accepted solution for Two Sum"),
+        ("teach_back", {"problem": "Two Sum"}, "Use Two Sum."),
+        ("teach_back", {}, "Pick a problem from revisions_due"),
+        ("pattern_drill", {"count": "8"}, "drill of 8 problems"),
+        ("prep_path", {"days": "21", "goal": "a Google interview"}, "21 days left for a Google"),
+    ],
+)
+async def test_practice_prompts_use_their_arguments(
+    server: MCPServer, prompt: str, arguments: dict[str, str], expected: str
+) -> None:
+    text = (await server.get_prompt(prompt, arguments)).messages[0].content.text
+
+    assert expected in text
