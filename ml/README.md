@@ -78,19 +78,19 @@ held-out judge is replayed from scratch.
 | Held-out judge | Model | AUC ↑ | Log-loss ↓ | ECE ↓ |
 |---|---|---|---|---|
 | AtCoder (5.9M) | Problem only | 0.765 | 0.528 | 0.029 |
-| | LightGBM | 0.799 | 0.519 | 0.084 |
+| | LightGBM | 0.801 | 0.518 | 0.086 |
 | | **Topic Elo** | **0.802** | **0.491** | **0.006** |
 | AIZU (454k) | Problem only | 0.690 | 0.629 | 0.023 |
-| | LightGBM | **0.733** | **0.598** | 0.009 |
+| | LightGBM | **0.733** | **0.598** | 0.024 |
 | | **Topic Elo** | 0.729 | 0.600 | **0.008** |
-| Codeforces (1.25M) | Problem only | 0.710 | 0.615 | 0.035 |
-| | LightGBM | 0.730 | 0.625 | 0.090 |
-| | **Topic Elo** | **0.733** | **0.597** | **0.025** |
+| Codeforces (1.25M) | Problem only | 0.717 | 0.606 | 0.033 |
+| | LightGBM | 0.738 | 0.614 | 0.087 |
+| | **Topic Elo** | **0.738** | **0.590** | **0.027** |
 
-Topic Elo ranks within 0.004 AUC of LightGBM on every unseen judge (ahead on two) and
+Topic Elo ranks within 0.004 AUC of LightGBM on every unseen judge (level or ahead on two) and
 stays calibrated where LightGBM does not, so it is what recall-coach ships: a few
 kilobytes of parameters, updated after every attempt. A two-number correction fitted on a
-judge's first 5% of attempts (slope limited to 0.25-4) brings Codeforces' ECE from 0.025
+judge's first 5% of attempts (slope limited to 0.25-4) brings Codeforces' ECE from 0.027
 to 0.009 and is kept as an optional per-user step.
 
 **Evaluation: a judge's own past.** Settings are tuned on a judge's older 80% of attempts
@@ -101,17 +101,18 @@ only Codeforces publishes users' ratings over time.
 |---|---|---|---|
 | AtCoder | 0.808 | 0.485 | 0.005 |
 | AIZU | 0.726 | 0.603 | 0.008 |
-| Codeforces | 0.736 | 0.585 | 0.007 |
+| Codeforces | 0.743 | 0.573 | 0.009 |
 
 On Codeforces, adding the user's rating at the time of the attempt (weight 0.1 on the
-Elo scale) lowers log-loss from 0.597 to 0.593 with every other setting fixed. Shipped
+Elo scale) lowers log-loss from 0.589 to 0.585 and raises AUC from 0.738 to 0.742 with
+every other setting fixed. Shipped
 settings: user step 0.4, topic step 0.1, published difficulty at 20% of the raw scale,
 user rating weight 0.1. They are chosen on every judge, so they have no held-out score of
 their own: the tables above measure the tuning procedure, which is what predicts how the
 shipped values do on a new judge.
 
-**Accuracy, for reference.** Thresholded at 50%, the model is right 65% of the time on
-Codeforces (always guessing the common outcome: 57%) and 77% on AtCoder (68%). First-try
+**Accuracy, for reference.** Thresholded at 50%, the model is right 69% of the time on
+Codeforces (always guessing the common outcome: 59%) and 77% on AtCoder (68%). First-try
 solving is noisy, so AUC and calibration are the honest measures: the model is used to
 pick problems at a target chance, which needs well-calibrated probabilities, not a yes/no.
 
